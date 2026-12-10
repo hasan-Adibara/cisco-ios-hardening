@@ -67,6 +67,51 @@ IOS configs drift -- every change window, every emergency fix, every contractor 
 | integrity | archive log config, image hash verify | no config archive, no diff | implant persistence undetectable |
 
 The lesson from that aggregation ring generalizes: hardening a router is not making it hard to attack. It is making the number of ways to reach its brain small enough that you can name every one -- and then instrumenting each of them, because the ones you cannot name are the ones CVE-2023-20198-shaped days are made of.
+## The dialectic: the strongest defense, stated honestly
+
+The strongest IOS/IOS-XE posture I have audited: no passwords at all -- every secret is a type 8 or type 9 hash, `no ip http server` and `no ip http secure-server` unless the device genuinely serves a web UI, CoPP policing management-plane classes, AAA with TACACS+ command authorization,. Stated that way, the forty-routers-one-type-5-hash story cannot happen.
+
+The bypass evolution, each rung real. Type 9 scrypt dies to the shared secret: a strong hash of a weak passphrase distributed in a template, and 2^30 offline guesses is a coffee break. Management VRF dies to the interface never moved: the in-band management SVI forgotten, the device answers on both. ACL-restricted vty dies to the ACL's source semantics: one `permit ip any any` added during a change window -- I have found that exact line more than once. SSH hardening dies to the legacy peer: one NMS server needing an old KEX widened the cipher list globally. CoPP dies to its own success: too-narrow classification drops legitimate traffic during events, so operations raise rates until the protection is nominal. The defense genuinely holds on device-local secrets and service state -- enumerable, testable. It frays on network-wide consistency: ACLs, VRF assignment, CoPP tuning, because consistency across forty devices is operational, not configuration.
+
+## End-to-end trace: one SSH session, from probe to config
+
+Follow one artifact: a management SSH session against a hardened router.
+
+1. Reachability. The attacker's scan finds TCP 22 open on the in-band SVI -- the interface the VRF hardening missed.
+2. Negotiation. The client offers a modern suite; the router's algorithm list accepts it.
+3. Authentication. The attacker uses the template credential -- passphrase recovered offline from the config backup in the NMS share.
+4. Authorization. AAA command authorization is configured; the recovered account is level 15, authorized by a TACACS+ profile never narrowed.
+5. Configuration. `show run` is one authorized command; the exfil is terminal output, indistinguishable from an operator's session.
+6. Persistence. The attacker adds one vty line permitting a new source subnet.
+
+The audit lesson: every hop but 2 was decided by a policy document rather than a control. The device did exactly what the configuration said, and the configuration was distributed by template with no verification that its assumptions still held.
+
+## Actor tiers: the same router, three opponents
+
+Script kiddie: runs the public Cisco scanner against the internet-reachable management port, tries default and leaked community strings, and probes for CVE-2023-20198-class issues with the PoC of the month. Defenders see connection attempts to 22 and 443 from hosting ranges -- the tier that makes exposed network gear a commodity target.
+
+Organized intrusion set: enters through the NMS layer first -- the config backup share, the TACACS+ server, the jump host. Device-facing activity is minimal: one session, config read, one-line change. Defenders see a legitimate-looking SSH session from the management subnet -- the source is trusted by design, which is the entire problem.
+
+Advanced actor: targets the routing protocol, not the management plane: a modified prefix-list shifting traffic through an observer, pushed by a compromised NMS. Nothing in device logs looks like an attack -- every change is a legitimate-looking config push. Detection means treating the NMS as Tier-0 and diffing configs against the golden template continuously.
+
+## Detection engineering artifact: config-diff alerting as the rule
+
+Device-generated logs cannot catch the quiet session, so the detection must live in configuration state. The Syslog-and-diff pattern I deploy:
+
+```
+event manager applet CONFIG-ALERT
+ event syslog pattern "%SYS-5-CONFIG_I"
+ action 1.0 info type snmp-varbind oid 1.3.6.1.4.1.9.9.43.1.1.6.1.3
+ action 2.0 mail to "netsec-alerts@corp.example" \
+   from "rtr-gw01@corp.example" \
+   subject "CONFIG CHANGE on hostname" body "$_cli_result"
+```
+
+Paired with its server-side twin: a scheduled job that pulls `show archive config differences nvram:startup-config system:running-config` nightly and diffs against the golden template. False-positive budget, argued honestly: legitimate change windows produce the bulk of config events -- two to six authorized changes per week on a forty-device estate, each with a ticket. The EEM mail alert is the cheap half; the nightly diff is the control, and its false-positive rate is exactly the organization's unauthorized-change rate -- the number the report cares about. Cost it as one NMS template and one analyst review per week. Deployment precondition: `archive` with `log config` enabled -- without it, neither half has anything to compare, and enabling it is the remediation before it is the rule's dependency.
+
+## What I would hunt next
+
+Three surfaces this topic implies. Template drift: I would diff every device's config against the golden template and rank deltas by security relevance, because the delta list is the estate's true posture and the template is fiction after month three.
 
 ---
 
