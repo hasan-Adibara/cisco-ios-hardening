@@ -1,10 +1,12 @@
-# Cisco IOS hardening: hardening means making the number of ways to reach the control plane small enough that you can name every one
+# Cisco IOS hardening: make the number of ways to reach the brain nameable
 
-Cisco IOS hardening guides are full of commands and short on judgment. I have audited dozens of IOS estates at telcos and enterprises, and the pattern is consistent: the banners, the login block, the encrypted passwords get configured -- and the things that actually decide engagements get missed. Whether VTY lines accept a session from anywhere, whether old management protocols still listen, whether SNMP hands out the interface table to a community string unchanged since commissioning. Hardening an IOS device is really about shrinking the number of ways to reach its control plane until you can name every one of them, because edge devices are now initial-access targets rather than relays, and the history of the last several years (CVE-2023-20198 on IOS XE web management being the loudest example) is a history of forgotten management surfaces becoming fleet-wide compromises within days of disclosure.
+Forty routers, one type 5 `username` line, distributed by template. That was the highest finding of an otherwise clean telco aggregation ring -- every device had strong enable secrets and polished banners, and one leaked TFTP backup of any config would have put the whole ring, including the BGP session to the upstream, one crack away. I have audited dozens of IOS estates at telcos and enterprises, and the pattern is consistent: the banners, the login block, the encrypted passwords get configured -- and the things that actually decide engagements get missed. Whether VTY lines accept a session from anywhere, whether old management protocols still listen, whether SNMP hands out the interface table to a community string unchanged since commissioning. Hardening an IOS device is really about shrinking the number of ways to reach its control plane until you can name every one of them, because edge devices are now initial-access targets rather than relays, and the history of the last several years (CVE-2023-20198 on IOS XE web management being the loudest example) is a history of forgotten management surfaces becoming fleet-wide compromises within days of disclosure.
 
-## The VTY lines are the front door, and most estates leave it multi-lock
+## The VTY lines are the front door
 
-The `line vty 0 4` block is where access control actually lives on IOS, and it is where I start every review. The mechanics matter at the level of individual commands, because each one removes a distinct class of access: `access-class MGMT in` restricts which source IPs can even attempt a session; `transport input ssh` kills Telnet outright; `exec-timeout 5 0` stops a session from sitting open on a console or jump host; `login local` plus `local user` records beats any shared `enable` password habit. The second-order point: SSH exposure without an access-class is exposure to your entire routed interior, not just the internet. Once an attacker has any foothold inside, every VTY that accepts their source becomes a lateral movement target, and IOS credential reuse across devices is near universal because ops teams manage them from the same templates. Restricting VTY sources to the management subnet is not defense-in-depth decoration -- it deletes an entire lateral movement class:
+The `line vty 0 4` block is where access control actually lives on IOS, and it is where I start every review. The mechanics matter at the level of individual commands, because each one removes a distinct class of access: `access-class MGMT in` restricts which source IPs can even attempt a session; `transport input ssh` kills Telnet outright; `exec-timeout 5 0` stops a session from sitting open on a console or jump host; `login local` plus `local user` records beats any shared `enable` password habit.
+
+And the point that most templates miss entirely: SSH exposure without an access-class is exposure to your entire routed interior, not just the internet. Once an attacker has any foothold inside, every VTY that accepts their source becomes a lateral movement target, and IOS credential reuse across devices is near universal because ops teams manage them from the same templates. Restricting VTY sources to the management subnet is not defense-in-depth decoration -- it deletes an entire lateral movement class:
 
 ```
 line vty 0 4
@@ -18,7 +20,9 @@ ip access-list standard MGMT-V4
  deny   any log
 ```
 
-The `deny any log` on the access-class is the part most templates skip, and it is the part that turns the front door into a sensor: every denied VTY attempt from the interior becomes telemetry.
+## The line most templates skip
+
+The `deny any log` on the access-class is the part most templates skip. It is also the part that turns the front door into a sensor: every denied VTY attempt from the interior becomes telemetry.
 
 ## Passwords and secrets: the configuration is only as old as its weakest hash
 
@@ -26,7 +30,7 @@ The password storage story is a lesson in how hardening requirements lag deploye
 
 ## The services IOS answers by default are all reconnaissance
 
-A fresh IOS box answers on more than SSH, and each service is a disclosure channel with a known shape. CDP announces platform, software version, and voice VLAN info to anyone on the segment. SNMP with legacy communities is the big one: one UDP 161 packet with the right community returns sysDescr (OID 1.3.6.1.2.1.1.1.0), which hands over the exact IOS version for CVE matching, and the ipRouteTable, ifTable, and TCP/UDP connection tables map your network for free. Older deployments still have `ip http server` enabled. The fixes are one-liners per service -- `no cdp run` where not needed, SNMPv3 with authPriv instead of v2c communities, `no ip http server` -- but the discipline is the point: enumerate what the device answers on and disable everything that is not a named requirement. CVE-2023-20198 was exactly this shape: a forgotten web-management surface, internet-reachable, exploited to create accounts and pull configs at scale. Verification of the current surface is two commands and most estates have never run them:
+A fresh IOS box answers on more than SSH -- what exactly does it answer on? Each service is a disclosure channel with a known shape. CDP announces platform, software version, and voice VLAN info to anyone on the segment. SNMP with legacy communities is the big one: one UDP 161 packet with the right community returns sysDescr (OID 1.3.6.1.2.1.1.1.0), which hands over the exact IOS version for CVE matching, and the ipRouteTable, ifTable, and TCP/UDP connection tables map your network for free. Older deployments still have `ip http server` enabled. The fixes are one-liners per service -- `no cdp run` where not needed, SNMPv3 with authPriv instead of v2c communities, `no ip http server` -- but the discipline is the point: enumerate what the device answers on and disable everything that is not a named requirement. CVE-2023-20198 was exactly this shape: a forgotten web-management surface, internet-reachable, exploited to create accounts and pull configs at scale. Verification of the current surface is two commands and most estates have never run them:
 
 ```
 show ip sockets
@@ -36,7 +40,7 @@ show run | include ip http|snmp-server community|cdp run
 
 ## CoPP and the era of the weaponized router
 
-Control plane policing used to be about availability: rate-limit traffic to the route processor so scans and floods do not starve the device. In the current threat landscape it has a second meaning -- edge devices are initial access targets, and CoPP plus management-plane ACLs (`ip http access-class`, SNMP ACLs, `line vty` access-class) are the same idea applied to every control-plane listener. The attacker model that changed: exploit the management plane, persist on the device, watch the traffic. Persistence on network gear is no longer hypothetical -- implants in IOS images and timers on IOS XE were public reality in recent years -- which changes the integrity story too. After any suspected edge compromise, the running-config versus startup-config diff, `show archive config differences`, and verification of image hashes are part of the response, not optional hygiene. Firmware currency is a hardening control in this model: an audited IOS 15 config on a device past end-of-support is not a hardened device -- it is a museum piece with good access control.
+Control plane policing used to be about availability: rate-limit traffic to the route processor so scans and floods do not starve the device. Edge devices are now initial access targets, which gives CoPP and the management-plane ACLs (`ip http access-class`, SNMP ACLs, `line vty` access-class) a second job -- the same containment idea applied to every control-plane listener. The attacker model that changed: exploit the management plane, persist on the device, watch the traffic. Persistence on network gear is no longer hypothetical -- implants in IOS images and timers on IOS XE were public reality in recent years -- which changes the integrity story too. After any suspected edge compromise, the running-config versus startup-config diff, `show archive config differences`, and verification of image hashes are part of the response, not optional hygiene. Firmware currency is a hardening control in this model: an audited IOS 15 config on a device past end-of-support is not a hardened device -- it is a museum piece with good access control.
 
 ## Verification, time, and the quiet half of the baseline
 
@@ -50,7 +54,7 @@ IOS configs drift -- every change window, every emergency fix, every contractor 
 | control plane | `show policy-map control-plane` | CoPP absent on edge devices | RP starvation; no rate limit on mgmt floods |
 | integrity | archive log config, image hash verify | no config archive, no diff | implant persistence undetectable |
 
-Field note: on a telco aggregation ring, every device had strong enable secrets and clean banners, and the entire audit's highest finding was that all forty routers shared one type 5 `username` line distributed by template -- a single TFTP backup with that config meant the whole ring, including the BGP session to the upstream, was one crack away. Hardening a router is not making it hard to attack; it is making the number of ways to reach its brain small enough that you can name every one -- and then instrumenting each of them, because the ones you cannot name are the ones CVE-2023-20198-shaped days are made of.
+The lesson from that aggregation ring generalizes: hardening a router is not making it hard to attack. It is making the number of ways to reach its brain small enough that you can name every one -- and then instrumenting each of them, because the ones you cannot name are the ones CVE-2023-20198-shaped days are made of.
 
 ---
 
