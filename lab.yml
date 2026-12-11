@@ -1,0 +1,25 @@
+# cisco-ios-hardening lab -- fleet config-drift sweep fixture, no devices.
+# Goal: <30 min local lab reproducing the README's "scripted sweep across the
+# fleet, diff quarter over quarter" without touching any router: the compose
+# service audits a small fixture fleet (golden + drifted + vulnerable configs)
+# with the PoC auditor and prints a per-device doors ledger.
+#
+# Recipe: docker compose -f cisco-ios-hardening-lab.yml up
+# Expected console output: one ledger block per fixture device; the vulnerable
+# fixture reports telnet VTYs, no access-class, v2c 'public', http server,
+# and type 5/7 secrets; the golden fixture reports 3 doors and no findings.
+# Teardown: docker compose down
+
+services:
+  sweep:
+    image: python:3.11-slim
+    working_dir: /lab
+    command: >
+      sh -c "for f in fixtures/*.cfg; do
+               echo \"== device: $f ==\";
+               python audit.py \"$f\" || true; done;
+             echo '-- drift: diff golden vs drifted --';
+             diff fixtures/golden.cfg fixtures/drifted.cfg || true"
+    volumes:
+      - ./cisco-ios-hardening-lab-fixtures:/lab/fixtures:ro
+      - ../v5-poc/cisco-ios-hardening-poc.py:/lab/audit.py:ro
